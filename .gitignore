@@ -4,3 +4,5 @@ scraped_legislation/
 legislation_details/
 aws/
 .venv/
+
+__pycache__/
