@@ -3,9 +3,11 @@ from __future__ import annotations
 import random
 import time
 import threading
-from typing import Optional
 
+from typing import Optional, Dict, Any
 import requests
+
+from failed_requests import log_failed
 
 # ----------------------------
 # Defaults (can be overridden)
@@ -127,3 +129,41 @@ def get_with_retry(
     if verbose:
         print(f" FAILED permanently: {url} ({last_exc})")
     return None
+
+
+def get_with_retry_ctx(
+    url: str,
+    *,
+    law_id: str,
+    section: str,
+    index: int | None = None,
+    meta: dict | None = None,
+    session: requests.Session | None = None,
+    retries: int = 8,
+    timeout: int = 45,
+    base_delay: float = 2.0,
+    max_delay: float = 30.0,
+):
+    """
+    Same as get_with_retry, but if it fails permanently, it logs to failed_requests.jsonl
+    with enough info to repair later.
+    """
+
+    try:
+        r = get_with_retry(
+            url,
+            retries=retries,
+            timeout=timeout,
+            base_delay=base_delay,
+            max_delay=max_delay,
+            session=session,
+        )
+    except Exception as e:
+        log_failed(law_id=law_id, section=section, index=index, url=url, meta=meta, error=f"{type(e).__name__}: {e}")
+        return None
+
+    if r is None:
+        log_failed(law_id=law_id, section=section, index=index, url=url, meta=meta, error="permanent_fail")
+        return None
+
+    return r

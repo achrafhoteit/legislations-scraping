@@ -9,11 +9,15 @@ import shutil
 import subprocess
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List
 from urllib.parse import urlparse, parse_qs
 
 from utils.parsing import extract_law_number, extract_law_id
 
 from law_page import scrape_law_page
+
+from failed_requests import failed_law_ids, write_remaining
+from repair_failed import repair_law_json
 
 BASE_URL = "http://77.42.251.205/"
 INPUT_DIR = "./scraped_legislation"
@@ -76,6 +80,13 @@ TYPE_SLUG = {
     "نظام داخلي": "nizam_dakhili",
     "نموذج": "namouthaj",
 }
+
+def find_saved_law_json_path(year_folder: str, law_id: str) -> str | None:
+    for root, _, files in os.walk(year_folder):
+        for fn in files:
+            if fn.endswith(f"_{law_id}.json"):
+                return os.path.join(root, fn)
+    return None
 
 
 def upload_year_to_s3_and_delete_local(year: int) -> bool:
@@ -159,6 +170,8 @@ def build_save_path(year_folder: str, law: dict) -> str:
 
 
 def process_year(year: int, max_workers: int = 20):
+    remaining_all: List[dict] = []
+    
     print(f"\n==============================")
     print(f" Starting year {year}")
     print(f"==============================")
@@ -175,17 +188,33 @@ def process_year(year: int, max_workers: int = 20):
     os.makedirs(year_folder, exist_ok=True)
 
     processed_ids = list_processed_law_ids(year_folder)
+    failed_ids = failed_law_ids()
 
     def get_law_id_from_law(law: dict) -> str | None:
         return extract_law_id(law.get("law_page") or "")
 
+    # pending_laws = []
+    # skipped = 0
+    # for law in laws:
+    #     law_id = get_law_id_from_law(law)
+    #     if law_id and law_id in processed_ids:
+    #         skipped += 1
+    #         continue
+    #     pending_laws.append(law)
+
     pending_laws = []
     skipped = 0
+
     for law in laws:
         law_id = get_law_id_from_law(law)
+
         if law_id and law_id in processed_ids:
-            skipped += 1
+            if args.repair_failed and law_id in failed_ids:
+                pending_laws.append(law)  # include for repair
+            else:
+                skipped += 1
             continue
+
         pending_laws.append(law)
 
     print(f" Total laws: {len(laws)} | Already saved: {skipped} | Pending: {len(pending_laws)}")
@@ -195,6 +224,27 @@ def process_year(year: int, max_workers: int = 20):
         if not url:
             return law, {"error": "Missing law_page URL"}
 
+        law_id = extract_law_id(url) or ""
+        if args.repair_failed and law_id:
+            existing_path = find_saved_law_json_path(year_folder, law_id)
+            if not existing_path:
+                # If it was "processed" but we can't find it, treat as normal scrape fallback
+                pass
+            else:
+                try:
+                    with open(existing_path, "r", encoding="utf-8") as f:
+                        existing = json.load(f)
+
+                    updated, remaining = repair_law_json(existing, law_id=law_id)
+
+                    with open(existing_path, "w", encoding="utf-8") as f:
+                        json.dump(updated, f, ensure_ascii=False, indent=2)
+
+                    return law, {"_repaired": True, "_remaining_failed": remaining, "_path": existing_path}
+                except Exception as e:
+                    return law, {"error": f"Repair failed: {type(e).__name__}: {e}"}
+
+        # normal scrape mode
         try:
             data = scrape_law_page(url, base_url=BASE_URL)
         except Exception as e:
@@ -211,15 +261,39 @@ def process_year(year: int, max_workers: int = 20):
         for future in as_completed(futures):
             try:
                 law, data = future.result()
+                # if this was a repair result, collect remaining failed
+                if isinstance(data, dict) and data.get("_repaired") and isinstance(data.get("_remaining_failed"), list):
+                    remaining_all.extend(data["_remaining_failed"])
             except Exception as e:
                 law = {"law_page": None}
                 data = {"error": f"Future crashed: {type(e).__name__}: {e}"}
+
+            # save_path = build_failed_path(year_folder, law) if "error" in data else build_save_path(year_folder, law)
+            # with open(save_path, "w", encoding="utf-8") as out:
+            #     json.dump(data, out, ensure_ascii=False, indent=2)
+            # If repair mode and job returned a repair result, skip saving a new JSON
+            if args.repair_failed and isinstance(data, dict) and data.get("_repaired"):
+                continue
 
             save_path = build_failed_path(year_folder, law) if "error" in data else build_save_path(year_folder, law)
             with open(save_path, "w", encoding="utf-8") as out:
                 json.dump(data, out, ensure_ascii=False, indent=2)
 
     print(f" Done year {year} → processed now: {len(pending_laws)} | previously saved: {skipped}")
+
+    # if args.repair_failed:
+    #     print("[REPAIR] Skipping upload/delete in repair mode.")
+    #     return
+
+    # if args.repair_failed:
+    #     write_remaining(remaining_all)
+    #     print(f"[REPAIR] Remaining failed URLs: {len(remaining_all)} -> failed_requests_remaining.jsonl")
+
+    if args.repair_failed:
+        write_remaining(remaining_all)
+        print(f"[REPAIR] Remaining failed URLs: {len(remaining_all)} -> failed_requests_remaining.jsonl")
+        print("[REPAIR] Skipping upload/delete in repair mode.")
+        return
 
     now_processed_ids = list_processed_law_ids(year_folder)
     if len(now_processed_ids) < len(laws):
@@ -240,16 +314,17 @@ def run_range(start_year: int, end_year: int, max_workers: int = DEFAULT_WORKERS
 
 
 def test_single_law(url: str = "http://77.42.251.205/Law.aspx?lawId=244586"):
+# def test_single_law(url: str = "http://77.42.251.205/Law.aspx?lawId=7828"):
     print(f" Testing single law: {url}")
     data = scrape_law_page(url, base_url=BASE_URL)
     if data is None:
         print(" FAILED to scrape the law page.")
         return
 
-    with open("test_single_law.json", "w", encoding="utf-8") as f:
+    with open("test_single_law_test.json", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
-    print("Saved -> test_single_law.json")
+    print("Saved -> test_single_law_v3.json")
 
 
 if __name__ == "__main__":
@@ -258,6 +333,7 @@ if __name__ == "__main__":
     parser.add_argument("--start", type=int, default=1900, help="Start year (inclusive)")
     parser.add_argument("--end", type=int, default=2010, help="End year (inclusive)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="Thread workers for details scraping")
+    parser.add_argument("--repair-failed", action="store_true", help="Retry and patch sub-failed URLs for already-saved laws")
     args = parser.parse_args()
 
     if args.test:

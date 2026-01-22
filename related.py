@@ -7,7 +7,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from http_file import get_with_retry
+from http_file import get_with_retry_ctx
 from utils.parsing import clean, to_int, parse_related_legislation_title
 
 
@@ -41,8 +41,8 @@ def build_related_rulings_page_url(base_href: str, page: int) -> str:
     return f"{base_href}{sep}&&&pageNumber={page}&language=ar"
 
 
-def scrape_one_ruling(ruling_url: str) -> Optional[Dict[str, Any]]:
-    r = get_with_retry(ruling_url)
+def scrape_one_ruling(ruling_url: str, *, law_id: str) -> Optional[Dict[str, Any]]:
+    r = get_with_retry_ctx(law_id=law_id, section="related_provisions.ruling", url=ruling_url)
     if r is None:
         return None
 
@@ -113,7 +113,7 @@ def scrape_one_ruling(ruling_url: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def scrape_related_provisions(main_law_url: str, main_soup: BeautifulSoup) -> List[Dict[str, Any]]:
+def scrape_related_provisions(main_law_url: str, main_soup: BeautifulSoup, *, law_id: str) -> List[Dict[str, Any]]:
     """
     Returns related_provisions array (rulings + details).
     """
@@ -126,7 +126,12 @@ def scrape_related_provisions(main_law_url: str, main_soup: BeautifulSoup) -> Li
     base_href = urljoin(main_law_url, a["href"].strip())
 
     page1_url = build_related_rulings_page_url(base_href, 1)
-    r1 = get_with_retry(page1_url)
+    r1 = get_with_retry_ctx(
+        # page1_url,
+        law_id=law_id,
+        section="related_provisions.list_page",
+        url=page1_url,
+    )
     if r1 is None:
         return out
 
@@ -136,9 +141,17 @@ def scrape_related_provisions(main_law_url: str, main_soup: BeautifulSoup) -> Li
     seen = set()
     for page in range(1, last_page + 1):
         page_url = build_related_rulings_page_url(base_href, page)
-        rp = get_with_retry(page_url)
+        rp = get_with_retry_ctx(
+            # page_url,
+            law_id=law_id,
+            section="related_provisions.list_page",
+            url=page_url,
+        )
         if rp is None:
-            continue
+            return out
+        # rp = get_with_retry(page_url)
+        # if rp is None:
+        #     continue
 
         sp = BeautifulSoup(rp.text, "html.parser")
 
@@ -152,7 +165,7 @@ def scrape_related_provisions(main_law_url: str, main_soup: BeautifulSoup) -> Li
                 continue
             seen.add(full)
 
-            ruling_obj = scrape_one_ruling(full)
+            ruling_obj = scrape_one_ruling(full, law_id=law_id)
             if ruling_obj:
                 out.append(ruling_obj)
 

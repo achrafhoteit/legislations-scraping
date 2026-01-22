@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
-from http_file import get_with_retry
+from http_file import get_with_retry_ctx, get_with_retry
 from utils.parsing import (
     clean,
     norm_spaces,
@@ -44,8 +44,20 @@ def _normalize_bad_br(tag) -> None:
         br.unwrap()
 
 
-def extract_full_text_from_article(article_url: str) -> str:
-    soup = fetch_soup(article_url)
+def extract_full_text_from_article(article_url: str, *, law_id: str) -> str:
+
+    # r = get_with_retry_ctx(article_url, law_id=law_id, section="toc.article_text", url=article_url)
+    r = get_with_retry_ctx(
+        article_url,
+        law_id=law_id,
+        section="toc.article_text",
+    )
+    if r is None:
+        return ""
+    
+    soup = BeautifulSoup(r.text, "html.parser")
+    # soup = fetch_soup(article_url)
+
     if soup is None:
         return ""
 
@@ -70,10 +82,17 @@ def extract_full_text_from_article(article_url: str) -> str:
 # ============================================================
 # Section page -> list of articles (your extract_articles_from_section)
 # ============================================================
-def extract_articles_from_section(section_url: str, base_url: str) -> List[Dict[str, Any]]:
+def extract_articles_from_section(section_url: str, base_url: str, *, law_id: str) -> List[Dict[str, Any]]:
     soup = fetch_soup(section_url)
     if soup is None:
         return []
+    
+    # I could do that also (log the failed section bas khallina 3al leaves)
+    
+    # if soup is None:
+    #     # (optional) log the section page too
+    #     # get_with_retry_ctx(section_url, law_id=law_id, section="toc.section_page", url=section_url)
+    #     return []
 
     articles: List[Dict[str, Any]] = []
 
@@ -85,7 +104,7 @@ def extract_articles_from_section(section_url: str, base_url: str) -> List[Dict[
         article_url = urljoin(base_url, a.get("href", ""))
 
         # FULL text from the article page
-        text_ar = extract_full_text_from_article(article_url)
+        text_ar = extract_full_text_from_article(article_url, law_id=law_id)
 
         articles.append(
             {
@@ -128,7 +147,7 @@ def parse_toc_ul(ul: Any, base_url: str) -> List[Dict[str, Any]]:
 # ============================================================
 # Build hierarchy and attach articles at leaves (your build_hierarchy)
 # ============================================================
-def build_hierarchy(node: Dict[str, Any], base_url: str) -> Optional[Dict[str, Any]]:
+def build_hierarchy(node: Dict[str, Any], base_url: str, *, law_id: str) -> Optional[Dict[str, Any]]:
     name = node.get("name", "")
     link = node.get("link", "")
     children = node.get("children", [])
@@ -139,7 +158,7 @@ def build_hierarchy(node: Dict[str, Any], base_url: str) -> Optional[Dict[str, A
 
     valid_children = []
     for child in children:
-        result = build_hierarchy(child, base_url)
+        result = build_hierarchy(child, base_url, law_id=law_id)
         if result:
             valid_children.append(result)
 
@@ -147,14 +166,14 @@ def build_hierarchy(node: Dict[str, Any], base_url: str) -> Optional[Dict[str, A
         return {"title": name, "url": link, "children": valid_children}
 
     # Leaf -> scrape articles
-    articles = extract_articles_from_section(link, base_url)
+    articles = extract_articles_from_section(link, base_url, law_id=law_id)
     return {"title": name, "url": link, "articles": articles}
 
 
-def build_final_tree_from_toc(toc_tree: List[Dict[str, Any]], base_url: str) -> List[Dict[str, Any]]:
+def build_final_tree_from_toc(toc_tree: List[Dict[str, Any]], base_url: str, *, law_id: str) -> List[Dict[str, Any]]:
     final_tree: List[Dict[str, Any]] = []
     for top in toc_tree:
-        res = build_hierarchy(top, base_url)
+        res = build_hierarchy(top, base_url, law_id=law_id)
         if res:
             final_tree.append(res)
     return final_tree
@@ -263,8 +282,8 @@ def build_articles_section(final_tree: List[Dict[str, Any]]) -> List[Dict[str, A
 # Convenience: given a law page soup, build articles_section
 # (so law_page.py stays clean)
 # ============================================================
-def build_articles_from_law_soup(law_soup: BeautifulSoup, *, base_url: str) -> List[Dict[str, Any]]:
+def build_articles_from_law_soup(law_soup: BeautifulSoup, *, base_url: str, law_id: str) -> List[Dict[str, Any]]:
     toc_root = law_soup.select_one("ul.rtUL")
     toc_tree = parse_toc_ul(toc_root, base_url=base_url)
-    final_tree = build_final_tree_from_toc(toc_tree, base_url=base_url)
+    final_tree = build_final_tree_from_toc(toc_tree, base_url=base_url, law_id=law_id)
     return build_articles_section(final_tree)

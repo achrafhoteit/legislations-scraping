@@ -7,8 +7,8 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from http_file import get_with_retry
-from utils.parsing import clean, parse_subdetails, parse_pages
+from http_file import get_with_retry, get_with_retry_ctx
+from utils.parsing import clean, parse_subdetails, parse_pages, extract_law_id
 
 from toc_articles import build_articles_from_law_soup
 from amended import scrape_articles_modified
@@ -16,7 +16,7 @@ from related import scrape_related_provisions
 from biblio import scrape_bibliographic_related_decisions, scrape_bibliographic_related_articles
 
 
-def scrape_related_advisory_opinions(main_law_url: str, main_soup: BeautifulSoup) -> List[Dict[str, Any]]:
+def scrape_related_advisory_opinions(main_law_url: str, main_soup: BeautifulSoup, *, law_id: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
 
     a = main_soup.find("a", {"id": "MainContent_relop_relrulings"})
@@ -25,7 +25,12 @@ def scrape_related_advisory_opinions(main_law_url: str, main_soup: BeautifulSoup
 
     opinions_url = urljoin(main_law_url, a["href"].strip())
 
-    r = get_with_retry(opinions_url)
+    r = get_with_retry_ctx(
+        # opinions_url,
+        law_id=law_id,
+        section="advisory_opinions.list_page",
+        url=opinions_url,
+    )
     if r is None:
         return out
 
@@ -44,7 +49,7 @@ def scrape_related_advisory_opinions(main_law_url: str, main_soup: BeautifulSoup
     return out
 
 
-def scrape_tables_appendencis(main_law_url: str, main_soup: BeautifulSoup) -> List[Dict[str, Any]]:
+def scrape_tables_appendencis(main_law_url: str, main_soup: BeautifulSoup, *, law_id: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
 
     a = main_soup.find("a", {"id": "MainContent_rellawatt_attachmebntLink"})
@@ -53,7 +58,12 @@ def scrape_tables_appendencis(main_law_url: str, main_soup: BeautifulSoup) -> Li
 
     attachments_url = urljoin(main_law_url, a["href"].strip())
 
-    r = get_with_retry(attachments_url)
+    r = get_with_retry_ctx(
+        # attachments_url,
+        law_id=law_id,
+        section="tables_appendices.list_page",
+        url=attachments_url,
+    )
     if r is None:
         return out
 
@@ -68,7 +78,7 @@ def scrape_tables_appendencis(main_law_url: str, main_soup: BeautifulSoup) -> Li
     return out
 
 
-def scrape_associated_studies(main_law_url: str, main_soup: BeautifulSoup) -> List[Dict[str, Any]]:
+def scrape_associated_studies(main_law_url: str, main_soup: BeautifulSoup, *, law_id: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
 
     a = main_soup.find("a", {"id": "MainContent_RelAttach1_relrulings"})
@@ -77,7 +87,12 @@ def scrape_associated_studies(main_law_url: str, main_soup: BeautifulSoup) -> Li
 
     studies_url = urljoin(main_law_url, a["href"].strip())
 
-    r = get_with_retry(studies_url)
+    r = get_with_retry_ctx(
+        # studies_url,
+        law_id=law_id,
+        section="associated_studies.list_page",
+        url=studies_url,
+    )
     if r is None:
         return out
 
@@ -93,6 +108,8 @@ def scrape_associated_studies(main_law_url: str, main_soup: BeautifulSoup) -> Li
 
 
 def scrape_law_page(url: str, *, base_url: str) -> Optional[Dict[str, Any]]:
+    law_id = extract_law_id(url) or "unknown"
+
     response = get_with_retry(url)
     if response is None:
         return None
@@ -129,7 +146,7 @@ def scrape_law_page(url: str, *, base_url: str) -> Optional[Dict[str, Any]]:
     notes = "\n\n".join([x for x in notes_parts if x.strip()]) if notes_parts else None
 
     # Articles via TOC
-    articles_section = build_articles_from_law_soup(soup, base_url=base_url)
+    articles_section = build_articles_from_law_soup(soup, base_url=base_url, law_id=law_id)
 
     # Related legislations
     related_legislations: List[Dict[str, Any]] = []
@@ -167,13 +184,13 @@ def scrape_law_page(url: str, *, base_url: str) -> Optional[Dict[str, Any]]:
                 }
             )
 
-    articles_modified = scrape_articles_modified(url, soup)
-    related_provisions = scrape_related_provisions(url, soup)
-    related_advisory_opinions = scrape_related_advisory_opinions(url, soup)
-    biblio_related_decisions = scrape_bibliographic_related_decisions(url, soup)
-    biblio_related_articles = scrape_bibliographic_related_articles(url, soup)
-    tables_appendencis = scrape_tables_appendencis(url, soup)
-    associated_studies = scrape_associated_studies(url, soup)
+    articles_modified = scrape_articles_modified(url, soup, law_id=law_id)
+    related_provisions = scrape_related_provisions(url, soup, law_id=law_id)
+    biblio_related_decisions = scrape_bibliographic_related_decisions(url, soup, law_id=law_id)
+    biblio_related_articles = scrape_bibliographic_related_articles(url, soup, law_id=law_id)
+    related_advisory_opinions = scrape_related_advisory_opinions(url, soup, law_id=law_id)
+    tables_appendencis = scrape_tables_appendencis(url, soup, law_id=law_id)
+    associated_studies = scrape_associated_studies(url, soup, law_id=law_id)
 
     data: Dict[str, Any] = {
         "title": title_el.get_text(strip=True) if title_el else None,

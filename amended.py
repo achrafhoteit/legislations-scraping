@@ -7,12 +7,12 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from http_file import get_with_retry
+from http_file import get_with_retry_ctx
 from utils.parsing import clean, parse_source_legislation
 
 
-def extract_article_text(article_url: str) -> Optional[str]:
-    r = get_with_retry(article_url)
+def extract_article_text(article_url: str, *, law_id: str) -> Optional[str]:
+    r = get_with_retry_ctx(law_id=law_id, section="amended.article_text", url=article_url)
     if r is None:
         return None
 
@@ -59,7 +59,7 @@ def extract_article_text(article_url: str) -> Optional[str]:
     return text.strip()
 
 
-def scrape_articles_modified(main_law_url: str, main_soup: BeautifulSoup) -> List[Dict[str, Any]]:
+def scrape_articles_modified(main_law_url: str, main_soup: BeautifulSoup, *, law_id: str) -> List[Dict[str, Any]]:
     """
     Finds AmendedArticles.aspx link from main law page and parses the table groups.
     """
@@ -71,7 +71,11 @@ def scrape_articles_modified(main_law_url: str, main_soup: BeautifulSoup) -> Lis
 
     amended_url = urljoin(main_law_url, amended_a["href"].strip())
 
-    r = get_with_retry(amended_url)
+    r = get_with_retry_ctx(
+        law_id=law_id,
+        section="amended.list_page",
+        url=amended_url,
+    )
     if r is None:
         return articles_modified
 
@@ -115,7 +119,7 @@ def scrape_articles_modified(main_law_url: str, main_soup: BeautifulSoup) -> Lis
             rel_link = link_a["href"].strip()
             full_article_url = urljoin(main_law_url, rel_link)
 
-            text = extract_article_text(full_article_url)
+            text = extract_article_text(full_article_url, law_id=law_id)
 
             articles_modified.append(
                 {
