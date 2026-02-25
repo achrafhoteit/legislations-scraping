@@ -181,7 +181,7 @@ async def main():
     async with aiohttp.ClientSession(headers=headers) as session:
         tasks = []
         # for year in range(2010, 1899, -1):  # 2010 down to 1900 inclusive
-        for year in range(1900, 2010):
+        for year in range(2025, 2026):
             tasks.append(asyncio.create_task(scrape_year(session, year)))
         await asyncio.gather(*tasks)
 

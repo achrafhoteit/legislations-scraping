@@ -6,3 +6,7 @@ aws/
 .venv/
 
 __pycache__/
+
+.vscode/
+failed_requests_remaining.jsonl
+test.txt
